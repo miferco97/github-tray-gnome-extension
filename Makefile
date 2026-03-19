@@ -1,4 +1,4 @@
-UUID = github-tray@debba.github.com
+UUID = github-tray@miferco97
 INSTALL_DIR = $(HOME)/.local/share/gnome-shell/extensions/$(UUID)
 SCHEMAS_DIR = schemas
 LOCALE_DIR = locale

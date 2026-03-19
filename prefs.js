@@ -31,51 +31,30 @@ export default class GitHubTrayPreferences extends ExtensionPreferences {
       title: _("Welcome"),
     });
 
-    const welcomeRow = new Adw.ActionRow({
-      title: _("Thank you for using GitHub Tray!"),
+    const forkRow = new Adw.ActionRow({
+      title: _("GitHub Tray (fork)"),
       subtitle: _(
-        "Join our Discord community or leave a star on GitHub to support the project",
+        "Fork of github-tray by Andrea Debernardi, modified to use gh CLI for secure auth.",
       ),
     });
 
-    // Discord button with custom icon and Discord purple color
-    const discordIconPath = `${this.path}/icons/discord.svg`;
-    const discordButton = new Gtk.Button({
-      icon_name: "discord-symbolic",
-      valign: Gtk.Align.CENTER,
-      tooltip_text: _("Join Discord"),
-      css_classes: ["flat"],
-    });
-
-    // Load Discord button styles from stylesheet.css
-    const cssProvider = new Gtk.CssProvider();
-    cssProvider.load_from_path(`${this.path}/stylesheet.css`);
-    discordButton
-      .get_style_context()
-      .add_provider(cssProvider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
-
-    discordButton.connect("clicked", () => {
-      Gtk.show_uri(window, "https://discord.gg/YrZPHAwMSG", 0);
-    });
-    welcomeRow.add_suffix(discordButton);
-
-    // GitHub star button
-    const starButton = new Gtk.Button({
+    // Original project button
+    const originalButton = new Gtk.Button({
       icon_name: "github-symbolic",
       valign: Gtk.Align.CENTER,
-      tooltip_text: _("Star on GitHub"),
+      tooltip_text: _("Original project"),
       css_classes: ["flat"],
     });
-    starButton.connect("clicked", () => {
+    originalButton.connect("clicked", () => {
       Gtk.show_uri(
         window,
         "https://github.com/debba/github-tray-gnome-extension",
         0,
       );
     });
-    welcomeRow.add_suffix(starButton);
+    forkRow.add_suffix(originalButton);
 
-    welcomeGroup.add(welcomeRow);
+    welcomeGroup.add(forkRow);
     page.add(welcomeGroup);
 
     // --- Authentication group ---
@@ -733,11 +712,11 @@ export default class GitHubTrayPreferences extends ExtensionPreferences {
     const actions = [
       {
         name: "open-project",
-        link: "https://github.com/debba/github-tray-gnome-extension",
+        link: "https://github.com/miferco97/github-tray-gnome-extension",
       },
       {
         name: "open-issues",
-        link: "https://github.com/debba/github-tray-gnome-extension/issues",
+        link: "https://github.com/miferco97/github-tray-gnome-extension/issues",
       },
       {
         name: "open-discord",

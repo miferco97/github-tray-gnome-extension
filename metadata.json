@@ -1,10 +1,10 @@
 {
-  "uuid": "github-tray@debba.github.com",
+  "uuid": "github-tray@miferco97",
   "name": "GitHub Tray",
-  "description": "Display your GitHub repositories, notifications, and Actions workflows in the system tray with real-time status updates and inline management.",
+  "description": "Display your GitHub repositories, notifications, and Actions workflows in the system tray. Fork of github-tray by Andrea Debernardi (https://github.com/debba/github-tray-gnome-extension), modified to use gh CLI for secure authentication.",
   "version": 12,
   "shell-version": ["45", "46", "47", "48", "49"],
-  "url": "https://github.com/debba/github-tray-gnome-extension",
+  "url": "https://github.com/miferco97/github-tray-gnome-extension",
   "settings-schema": "org.gnome.shell.extensions.github-tray",
   "gettext-domain": "github-tray"
 }
