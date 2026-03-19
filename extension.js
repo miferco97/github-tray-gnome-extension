@@ -1,7 +1,6 @@
 import St from "gi://St";
 import Gio from "gi://Gio";
 import GLib from "gi://GLib";
-import Soup from "gi://Soup";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as PanelMenu from "resource:///org/gnome/shell/ui/panelMenu.js";
 import {
@@ -18,9 +17,9 @@ import { ChangeDetector, sendNotification } from "./changeDetector.js";
 export default class GitHubTrayExtension extends Extension {
   enable() {
     this._settings = this.getSettings();
-    this._httpSession = new Soup.Session();
     this._lastRepos = null;
     this._lastFollowers = null;
+    this._lastUsername = null;
     this._isLoading = false;
     this._pendingUpdate = null;
     this._pendingDetectChanges = null;
@@ -67,7 +66,6 @@ export default class GitHubTrayExtension extends Extension {
     this._ui = new GitHubTrayUI(
       this._indicator,
       this._settings,
-      this._httpSession,
       this.path,
     );
     this._ui.setBadgeWidget(null);
@@ -110,14 +108,12 @@ export default class GitHubTrayExtension extends Extension {
       !!(this._indicator && this._indicator.menu.isOpen);
 
     this._notificationManager = new NotificationManager({
-      httpSession: this._httpSession,
       settings: this._settings,
       sendNotification: (summary, body, url) => sendNotification(summary, body, url),
       ui: this._ui,
     });
 
     this._workflowManager = new WorkflowManager({
-      httpSession: this._httpSession,
       settings: this._settings,
       sendNotification: (summary, body, url) => sendNotification(summary, body, url),
       getMonitoredRepos: () => this._getMonitoredRepos(),
@@ -138,16 +134,14 @@ export default class GitHubTrayExtension extends Extension {
   // Data Loading
   // -------------------------------------------------------------------------
 
+  _getHostname() {
+    const enterpriseUrl = this._settings?.get_string("github-enterprise-url") || "";
+    if (!enterpriseUrl) return "";
+    return enterpriseUrl.replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+  }
+
   async _loadRepositories(manualRefresh = false) {
     if (this._isLoading || !this._indicator) return;
-
-    const token = this._settings?.get_string("github-token");
-    const username = this._settings?.get_string("github-username");
-
-    if (!token || !username) {
-      this._ui.showMessage(_("Configure token and username in Settings"));
-      return;
-    }
 
     this._isLoading = true;
     const wasOpen = this._indicator.menu.isOpen;
@@ -158,11 +152,11 @@ export default class GitHubTrayExtension extends Extension {
     }
 
     try {
-      const api = new GitHubApi(this._httpSession, this._settings.get_string("github-enterprise-url"));
+      const api = new GitHubApi(this._getHostname());
       const promises = [
-        api.fetchRepositories(token, username, this._settings),
-        api.fetchUserInfo(token, username),
-        api.fetchFollowers(token),
+        api.fetchRepositories(this._settings),
+        api.fetchUserInfo(),
+        api.fetchFollowers(),
       ];
 
       // On first load, fetch notifications concurrently so everything appears together
@@ -173,6 +167,9 @@ export default class GitHubTrayExtension extends Extension {
       const [repos, userInfo, followers] = await Promise.all(promises);
 
       if (!this._indicator) return;
+
+      const username = userInfo.login;
+      this._lastUsername = username;
 
       api.sortRepositories(repos, this._settings);
 
@@ -194,7 +191,12 @@ export default class GitHubTrayExtension extends Extension {
     } catch (error) {
       console.error(error, "GitHubTray");
       if (this._indicator) {
-        this._ui.showMessage(_("Error loading repositories"));
+        const msg = error.message || "";
+        if (msg.includes("gh") || msg.includes("not logged") || msg.includes("No such file")) {
+          this._ui.showMessage(_("Install gh CLI and run 'gh auth login'"));
+        } else {
+          this._ui.showMessage(_("Error loading repositories"));
+        }
         Main.notifyError(
           _("GitHub Tray"),
           _("Failed to fetch repositories: %s").format(error.message),
@@ -206,16 +208,10 @@ export default class GitHubTrayExtension extends Extension {
   }
 
   async _fetchRepoIssues(repo, callback) {
-    const token = this._settings?.get_string("github-token");
-    if (!token) {
-      callback([]);
-      return;
-    }
-
     try {
-      const api = new GitHubApi(this._httpSession, this._settings.get_string("github-enterprise-url"));
+      const api = new GitHubApi(this._getHostname());
       const [owner, repoName] = repo.full_name.split("/");
-      const issues = await api.fetchRepoIssues(token, owner, repoName);
+      const issues = await api.fetchRepoIssues(owner, repoName);
       callback(issues);
     } catch (error) {
       console.error(error, "GitHubTray:fetchIssues");
@@ -279,7 +275,7 @@ export default class GitHubTrayExtension extends Extension {
     if (this._lastRepos && this._lastRepos.length >= 1) {
       const oldRepos = this._lastRepos;
       const oldFollowers = this._lastFollowers || [];
-      const username = this._settings.get_string("github-username");
+      const username = this._lastUsername || "";
 
       const modifiedRepos = this._lastRepos.map((r, i) => {
         if (i < 3 && i < this._lastRepos.length) {
@@ -394,7 +390,7 @@ export default class GitHubTrayExtension extends Extension {
         if (key === "show-notifications" && this._ui) {
           // Rebuild the menu immediately to reflect the new setting
           if (this._lastRepos) {
-            const username = this._settings.get_string("github-username");
+            const username = this._lastUsername || "";
             const notifications =
               this._notificationManager?.lastNotifications ?? [];
             this._ui.updateMenu(
@@ -411,8 +407,6 @@ export default class GitHubTrayExtension extends Extension {
 
         if (
           ![
-            "github-token",
-            "github-username",
             "github-enterprise-url",
             "max-repos",
             "sort-by",
@@ -528,21 +522,20 @@ export default class GitHubTrayExtension extends Extension {
   _cleanupState() {
     this._notificationManager?.destroy();
     this._notificationManager = null;
-    
+
     this._workflowManager?.destroy();
     this._workflowManager = null;
-    
+
     this._refreshManager?.destroy();
     this._refreshManager = null;
-    
+
     this._changeDetector?.destroy();
     this._changeDetector = null;
 
-    this._httpSession.abort();
-    this._httpSession = null;
     this._settings = null;
     this._lastRepos = null;
     this._lastFollowers = null;
+    this._lastUsername = null;
     this._pendingUpdate = null;
     this._pendingDetectChanges = null;
     this._ui = null;

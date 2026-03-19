@@ -5,14 +5,12 @@ import { gettext as _ } from "resource:///org/gnome/shell/extensions/extension.j
 export class WorkflowManager {
   /**
    * @param {object} opts
-   * @param {import('gi://Soup').Session} opts.httpSession
    * @param {import('gi://Gio').Settings} opts.settings
    * @param {function(string, string): void} opts.sendNotification
    * @param {function(): object[]} opts.getMonitoredRepos
    * @param {function(): boolean} opts.isMenuOpen
    */
-  constructor({ httpSession, settings, sendNotification, getMonitoredRepos, isMenuOpen }) {
-    this._httpSession = httpSession;
+  constructor({ settings, sendNotification, getMonitoredRepos, isMenuOpen }) {
     this._settings = settings;
     this._sendNotification = sendNotification;
     this._getMonitoredRepos = getMonitoredRepos;
@@ -27,31 +25,19 @@ export class WorkflowManager {
     return this._monitoredWorkflowRuns;
   }
 
+  _getHostname() {
+    const enterpriseUrl = this._settings?.get_string("github-enterprise-url") || "";
+    if (!enterpriseUrl) return "";
+    return enterpriseUrl.replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+  }
+
   // Fetches workflow runs for a single repo (used by the UI on demand)
   async fetchForRepo(repo, callback) {
-    const token = this._settings?.get_string("github-token");
-    if (!token) {
-      console.log(`[GitHubTray] No token available for fetching workflow runs`);
-      callback([]);
-      return;
-    }
-
     try {
-      const api = new GitHubApi(this._httpSession, this._settings.get_string("github-enterprise-url"));
+      const api = new GitHubApi(this._getHostname());
       const [owner, repoName] = repo.full_name.split("/");
       const maxRuns = this._settings.get_int("workflow-runs-max-display") || 10;
-      console.log(
-        `[GitHubTray] Fetching workflow runs for ${owner}/${repoName} (max: ${maxRuns})`,
-      );
-      const workflowRuns = await api.fetchRepoWorkflowRuns(
-        token,
-        owner,
-        repoName,
-        maxRuns,
-      );
-      console.log(
-        `[GitHubTray] Fetched ${workflowRuns ? workflowRuns.length : 0} workflow runs for ${repo.full_name}`,
-      );
+      const workflowRuns = await api.fetchRepoWorkflowRuns(owner, repoName, maxRuns);
       callback(workflowRuns);
     } catch (error) {
       console.error(
@@ -64,27 +50,15 @@ export class WorkflowManager {
 
   // Loads workflow runs for all monitored repos and triggers change detection
   async loadMonitored() {
-    const token = this._settings?.get_string("github-token");
-    if (!token) return;
-
     const monitoredRepos = this._getMonitoredRepos();
     if (monitoredRepos.length === 0) return;
 
-    console.log(
-      `[GitHubTray] Loading workflow runs for ${monitoredRepos.length} monitored repos`,
-    );
-
-    const api = new GitHubApi(this._httpSession, this._settings.get_string("github-enterprise-url"));
+    const api = new GitHubApi(this._getHostname());
 
     for (const repo of monitoredRepos) {
       try {
         const [owner, repoName] = repo.full_name.split("/");
-        const workflowRuns = await api.fetchRepoWorkflowRuns(
-          token,
-          owner,
-          repoName,
-          5,
-        );
+        const workflowRuns = await api.fetchRepoWorkflowRuns(owner, repoName, 5);
 
         const oldRuns = this._monitoredWorkflowRuns.get(repo.full_name) || [];
         this._monitoredWorkflowRuns.set(repo.full_name, workflowRuns);
@@ -104,16 +78,10 @@ export class WorkflowManager {
 
   // Re-runs a failed workflow and refreshes after a short delay
   async rerun(workflowRun, callback) {
-    const token = this._settings?.get_string("github-token");
-    if (!token) {
-      callback(false);
-      return;
-    }
-
     try {
-      const api = new GitHubApi(this._httpSession, this._settings.get_string("github-enterprise-url"));
+      const api = new GitHubApi(this._getHostname());
       const [owner, repo] = workflowRun.repository_full_name.split("/");
-      await api.rerunWorkflow(token, owner, repo, workflowRun.id);
+      await api.rerunWorkflow(owner, repo, workflowRun.id);
 
       // Refresh monitored workflow runs after a short delay
       if (this._rerunTimeout) {
@@ -218,7 +186,6 @@ export class WorkflowManager {
       this._rerunTimeout = null;
     }
     this._monitoredWorkflowRuns.clear();
-    this._httpSession = null;
     this._settings = null;
   }
 }

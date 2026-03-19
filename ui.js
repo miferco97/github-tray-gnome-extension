@@ -46,10 +46,9 @@ const LANG_COLORS = {
 };
 
 export class GitHubTrayUI {
-  constructor(indicator, settings, httpSession = null, extensionPath = null) {
+  constructor(indicator, settings, extensionPath = null) {
     this._indicator = indicator;
     this._settings = settings;
-    this._httpSession = httpSession;
     this._extensionPath = extensionPath;
     this._reposContainer = null;
     this._headerSection = null;
@@ -1351,7 +1350,7 @@ export class GitHubTrayUI {
 
     const repoDisplayName =
       repo.owner &&
-      repo.owner.login !== this._settings.get_string("github-username")
+      repo.owner.login !== this._cachedUsername
         ? repo.full_name
         : repo.name;
 

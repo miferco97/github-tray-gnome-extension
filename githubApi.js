@@ -1,54 +1,86 @@
-import Soup from "gi://Soup";
-import GLib from "gi://GLib";
-
-const DEFAULT_API_URL = "https://api.github.com";
-const DEFAULT_GRAPHQL_URL = "https://api.github.com/graphql";
+import Gio from "gi://Gio";
 
 export class GitHubApi {
-  constructor(httpSession, enterpriseUrl = "") {
-    this._httpSession = httpSession;
-
-    if (enterpriseUrl) {
-      const base = enterpriseUrl.replace(/\/$/, "");
-      this._apiUrl = `${base}/api/v3`;
-      this._graphqlUrl = `${base}/api/graphql`;
-    } else {
-      this._apiUrl = DEFAULT_API_URL;
-      this._graphqlUrl = DEFAULT_GRAPHQL_URL;
-    }
+  constructor(hostname = "") {
+    this._hostname = hostname;
   }
 
-  async fetchUserInfo(token, username) {
-    const message = Soup.Message.new(
-      "GET",
-      `${this._apiUrl}/users/${username}`,
-    );
+  // Executes a `gh api` command and returns the parsed JSON response
+  async _ghApi(endpoint, method = "GET") {
+    const argv = ["gh", "api"];
 
-    message.request_headers.append("Authorization", `Bearer ${token}`);
-    message.request_headers.append("Accept", "application/vnd.github.v3+json");
-    message.request_headers.append("User-Agent", "GNOME-Shell-GitHub-Tray");
-
-    const bytes = await this._httpSession.send_and_read_async(
-      message,
-      GLib.PRIORITY_DEFAULT,
-      null,
-    );
-
-    const statusCode = message.get_status();
-    if (statusCode !== Soup.Status.OK) {
-      throw new Error(`HTTP ${statusCode}`);
+    if (method !== "GET") {
+      argv.push("-X", method);
     }
 
-    const data = new TextDecoder().decode(bytes.get_data());
-    return JSON.parse(data);
+    if (this._hostname) {
+      argv.push("--hostname", this._hostname);
+    }
+
+    argv.push(endpoint);
+
+    const proc = Gio.Subprocess.new(
+      argv,
+      Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE,
+    );
+
+    return new Promise((resolve, reject) => {
+      proc.communicate_utf8_async(null, null, (subprocess, result) => {
+        try {
+          const [, stdout, stderr] =
+            subprocess.communicate_utf8_finish(result);
+          if (!subprocess.get_successful()) {
+            reject(new Error(stderr?.trim() || `gh api failed: ${endpoint}`));
+            return;
+          }
+          resolve(stdout?.trim() ? JSON.parse(stdout) : null);
+        } catch (e) {
+          reject(e);
+        }
+      });
+    });
   }
 
-  async fetchRepositories(token, username, settings) {
+  // Executes a GraphQL query via `gh api graphql`
+  async _ghGraphql(query) {
+    const argv = ["gh", "api", "graphql", "-f", `query=${query}`];
+
+    if (this._hostname) {
+      argv.push("--hostname", this._hostname);
+    }
+
+    const proc = Gio.Subprocess.new(
+      argv,
+      Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE,
+    );
+
+    return new Promise((resolve, reject) => {
+      proc.communicate_utf8_async(null, null, (subprocess, result) => {
+        try {
+          const [, stdout, stderr] =
+            subprocess.communicate_utf8_finish(result);
+          if (!subprocess.get_successful()) {
+            reject(new Error(stderr?.trim() || "gh graphql failed"));
+            return;
+          }
+          resolve(stdout?.trim() ? JSON.parse(stdout) : null);
+        } catch (e) {
+          reject(e);
+        }
+      });
+    });
+  }
+
+  async fetchUserInfo() {
+    return this._ghApi("/user");
+  }
+
+  async fetchRepositories(settings) {
     const sortBy = settings.get_string("sort-by");
     const sortOrder = settings.get_string("sort-order");
 
     let apiSort = "updated";
-    let apiDirection = sortOrder === "asc" ? "asc" : "desc";
+    const apiDirection = sortOrder === "asc" ? "asc" : "desc";
 
     switch (sortBy) {
       case "stars":
@@ -69,190 +101,48 @@ export class GitHubApi {
         break;
     }
 
-    const message = Soup.Message.new(
-      "GET",
-      `${this._apiUrl}/user/repos?per_page=100&sort=${apiSort}&direction=${apiDirection}&affiliation=owner,collaborator,organization_member`,
+    return this._ghApi(
+      `/user/repos?per_page=100&sort=${apiSort}&direction=${apiDirection}&affiliation=owner,collaborator,organization_member`,
     );
-
-    message.request_headers.append("Authorization", `Bearer ${token}`);
-    message.request_headers.append("Accept", "application/vnd.github.v3+json");
-    message.request_headers.append("User-Agent", "GNOME-Shell-GitHub-Tray");
-
-    const bytes = await this._httpSession.send_and_read_async(
-      message,
-      GLib.PRIORITY_DEFAULT,
-      null,
-    );
-
-    const statusCode = message.get_status();
-    if (statusCode !== Soup.Status.OK) {
-      throw new Error(`HTTP ${statusCode}`);
-    }
-
-    const data = new TextDecoder().decode(bytes.get_data());
-    return JSON.parse(data);
   }
 
-  async fetchFollowers(token) {
-    const message = Soup.Message.new(
-      "GET",
-      `${this._apiUrl}/user/followers?per_page=100`,
-    );
-
-    message.request_headers.append("Authorization", `Bearer ${token}`);
-    message.request_headers.append("Accept", "application/vnd.github.v3+json");
-    message.request_headers.append("User-Agent", "GNOME-Shell-GitHub-Tray");
-
-    const bytes = await this._httpSession.send_and_read_async(
-      message,
-      GLib.PRIORITY_DEFAULT,
-      null,
-    );
-
-    const statusCode = message.get_status();
-    if (statusCode !== Soup.Status.OK) {
-      throw new Error(`HTTP ${statusCode}`);
-    }
-
-    const data = new TextDecoder().decode(bytes.get_data());
-    return JSON.parse(data);
+  async fetchFollowers() {
+    return this._ghApi("/user/followers?per_page=100");
   }
 
-  async fetchRepoIssues(token, owner, repo, perPage = 10) {
-    const message = Soup.Message.new(
-      "GET",
-      `${this._apiUrl}/repos/${owner}/${repo}/issues?state=open&sort=updated&per_page=${perPage}`,
+  async fetchRepoIssues(owner, repo, perPage = 10) {
+    return this._ghApi(
+      `/repos/${owner}/${repo}/issues?state=open&sort=updated&per_page=${perPage}`,
     );
-
-    message.request_headers.append("Authorization", `Bearer ${token}`);
-    message.request_headers.append("Accept", "application/vnd.github.v3+json");
-    message.request_headers.append("User-Agent", "GNOME-Shell-GitHub-Tray");
-
-    const bytes = await this._httpSession.send_and_read_async(
-      message,
-      GLib.PRIORITY_DEFAULT,
-      null,
-    );
-
-    const statusCode = message.get_status();
-    if (statusCode !== Soup.Status.OK) {
-      throw new Error(`HTTP ${statusCode}`);
-    }
-
-    const data = new TextDecoder().decode(bytes.get_data());
-    return JSON.parse(data);
   }
 
-  async fetchNotifications(token, perPage = 100) {
-    const message = Soup.Message.new(
-      "GET",
-      `${this._apiUrl}/notifications?per_page=${perPage}`,
-    );
-
-    message.request_headers.append("Authorization", `Bearer ${token}`);
-    message.request_headers.append("Accept", "application/vnd.github.v3+json");
-    message.request_headers.append("User-Agent", "GNOME-Shell-GitHub-Tray");
-
-    const bytes = await this._httpSession.send_and_read_async(
-      message,
-      GLib.PRIORITY_DEFAULT,
-      null,
-    );
-
-    const statusCode = message.get_status();
-    if (statusCode !== Soup.Status.OK) {
-      throw new Error(`HTTP ${statusCode}`);
-    }
-
-    const data = new TextDecoder().decode(bytes.get_data());
-    return JSON.parse(data);
+  async fetchNotifications(perPage = 100) {
+    return this._ghApi(`/notifications?per_page=${perPage}`);
   }
 
-  async markNotificationRead(token, threadId) {
-    const message = Soup.Message.new(
-      "PATCH",
-      `${this._apiUrl}/notifications/threads/${threadId}`,
-    );
-
-    message.request_headers.append("Authorization", `Bearer ${token}`);
-    message.request_headers.append("Accept", "application/vnd.github.v3+json");
-    message.request_headers.append("User-Agent", "GNOME-Shell-GitHub-Tray");
-
-    const bytes = await this._httpSession.send_and_read_async(
-      message,
-      GLib.PRIORITY_DEFAULT,
-      null,
-    );
-
-    const statusCode = message.get_status();
-    // GitHub API returns 205 Reset Content for marking notifications as read
-    if (statusCode !== 205 && statusCode !== Soup.Status.OK) {
-      throw new Error(`HTTP ${statusCode}`);
-    }
+  async markNotificationRead(threadId) {
+    return this._ghApi(`/notifications/threads/${threadId}`, "PATCH");
   }
 
-  async fetchRepoWorkflowRuns(token, owner, repo, perPage = 10) {
-    // Fetch workflow runs for a specific repository
-    const url = `${this._apiUrl}/repos/${owner}/${repo}/actions/runs?per_page=${perPage}`;
-    console.log(`[GitHubApi] Fetching workflow runs from: ${url}`);
-    
-    const message = Soup.Message.new("GET", url);
-
-    message.request_headers.append("Authorization", `Bearer ${token}`);
-    message.request_headers.append("Accept", "application/vnd.github.v3+json");
-    message.request_headers.append("User-Agent", "GNOME-Shell-GitHub-Tray");
-
-    const bytes = await this._httpSession.send_and_read_async(
-      message,
-      GLib.PRIORITY_DEFAULT,
-      null,
+  async fetchRepoWorkflowRuns(owner, repo, perPage = 10) {
+    const data = await this._ghApi(
+      `/repos/${owner}/${repo}/actions/runs?per_page=${perPage}`,
     );
 
-    const statusCode = message.get_status();
-    console.log(`[GitHubApi] Workflow runs API response status: ${statusCode}`);
-    
-    if (statusCode !== Soup.Status.OK) {
-      const errorData = new TextDecoder().decode(bytes.get_data());
-      console.error(`[GitHubApi] API error response: ${errorData}`);
-      throw new Error(`HTTP ${statusCode}`);
-    }
-
-    const data = new TextDecoder().decode(bytes.get_data());
-    const parsed = JSON.parse(data);
-    
-    console.log(`[GitHubApi] Parsed response - total_count: ${parsed.total_count}, workflow_runs: ${parsed.workflow_runs ? parsed.workflow_runs.length : 0}`);
-    
-    // Add repository info to each run for consistency
-    if (parsed.workflow_runs) {
-      parsed.workflow_runs.forEach((run) => {
+    if (data?.workflow_runs) {
+      data.workflow_runs.forEach((run) => {
         run.repository_full_name = `${owner}/${repo}`;
       });
     }
-    
-    return parsed.workflow_runs || [];
+
+    return data?.workflow_runs || [];
   }
 
-  async rerunWorkflow(token, owner, repo, runId) {
-    const message = Soup.Message.new(
+  async rerunWorkflow(owner, repo, runId) {
+    await this._ghApi(
+      `/repos/${owner}/${repo}/actions/runs/${runId}/rerun-failed-jobs`,
       "POST",
-      `${this._apiUrl}/repos/${owner}/${repo}/actions/runs/${runId}/rerun-failed-jobs`,
     );
-
-    message.request_headers.append("Authorization", `Bearer ${token}`);
-    message.request_headers.append("Accept", "application/vnd.github.v3+json");
-    message.request_headers.append("User-Agent", "GNOME-Shell-GitHub-Tray");
-
-    const bytes = await this._httpSession.send_and_read_async(
-      message,
-      GLib.PRIORITY_DEFAULT,
-      null,
-    );
-
-    const statusCode = message.get_status();
-    if (statusCode !== Soup.Status.CREATED && statusCode !== Soup.Status.OK) {
-      throw new Error(`HTTP ${statusCode}`);
-    }
-
     return true;
   }
 
@@ -260,13 +150,11 @@ export class GitHubApi {
    * Fetches the state (open/closed/merged) for a batch of notifications
    * that refer to Issues or Pull Requests, using a single GraphQL query.
    *
-   * @param {string} token - GitHub personal access token
    * @param {Array} notifications - raw notification objects from REST API
    * @returns {Promise<Map<string, {state: string, isDraft: boolean}>>}
    *   Map keyed by notification.id with enriched state data
    */
-  async fetchNotificationStates(token, notifications) {
-    // Build a list of notifications that have a resolvable subject URL
+  async fetchNotificationStates(notifications) {
     const resolvable = notifications.filter((n) => {
       const type = n.subject?.type;
       return (
@@ -276,9 +164,6 @@ export class GitHubApi {
 
     if (resolvable.length === 0) return new Map();
 
-    // Extract owner/repo/number from URLs like:
-    // https://api.github.com/repos/{owner}/{repo}/issues/{number}
-    // https://api.github.com/repos/{owner}/{repo}/pulls/{number}
     const aliases = [];
     const aliasToId = new Map();
 
@@ -310,36 +195,15 @@ export class GitHubApi {
     if (aliases.length === 0) return new Map();
 
     const query = `{ ${aliases.join("\n")} }`;
+    const data = await this._ghGraphql(query);
 
-    const message = Soup.Message.new("POST", this._graphqlUrl);
-    message.request_headers.append("Authorization", `Bearer ${token}`);
-    message.request_headers.append("Content-Type", "application/json");
-    message.request_headers.append("User-Agent", "GNOME-Shell-GitHub-Tray");
-
-    const body = JSON.stringify({ query });
-    const bodyBytes = new TextEncoder().encode(body);
-    message.set_request_body_from_bytes(
-      "application/json",
-      GLib.Bytes.new(bodyBytes),
-    );
-
-    const bytes = await this._httpSession.send_and_read_async(
-      message,
-      GLib.PRIORITY_DEFAULT,
-      null,
-    );
-
-    const statusCode = message.get_status();
-    if (statusCode !== Soup.Status.OK) {
-      throw new Error(`GraphQL HTTP ${statusCode}`);
+    if (data?.errors) {
+      console.error(
+        "[GitHubApi] GraphQL errors:",
+        JSON.stringify(data.errors),
+      );
     }
 
-    const data = JSON.parse(new TextDecoder().decode(bytes.get_data()));
-    if (data.errors) {
-      console.error("[GitHubApi] GraphQL errors:", JSON.stringify(data.errors));
-    }
-
-    // Build result map: notificationId -> { state, isDraft }
     const result = new Map();
     for (const [alias, notifId] of aliasToId) {
       const repoData = data?.data?.[alias];
@@ -349,7 +213,7 @@ export class GitHubApi {
       if (!item) continue;
 
       result.set(notifId, {
-        state: item.state ?? null,       // "OPEN" | "CLOSED" | "MERGED"
+        state: item.state ?? null,
         isDraft: item.isDraft ?? false,
       });
     }

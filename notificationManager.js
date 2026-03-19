@@ -28,13 +28,11 @@ function _subjectApiToWebUrl(apiUrl, enterpriseUrl = "") {
 export class NotificationManager {
   /**
    * @param {object} opts
-   * @param {import('gi://Soup').Session} opts.httpSession
    * @param {import('gi://Gio').Settings} opts.settings
    * @param {function(string, string, string|null): void} opts.sendNotification
    * @param {object} opts.ui  - GitHubTrayUI instance
    */
-  constructor({ httpSession, settings, sendNotification, ui }) {
-    this._httpSession = httpSession;
+  constructor({ settings, sendNotification, ui }) {
     this._settings = settings;
     this._sendNotification = sendNotification;
     this._ui = ui;
@@ -51,20 +49,23 @@ export class NotificationManager {
     return this._unreadCount;
   }
 
+  _getHostname() {
+    const enterpriseUrl = this._settings?.get_string("github-enterprise-url") || "";
+    if (!enterpriseUrl) return "";
+    return enterpriseUrl.replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+  }
+
   // Loads notifications from GitHub, optionally merging with existing ones
   async load(merge = false) {
-    const token = this._settings?.get_string("github-token");
-    if (!token) return;
-
     try {
-      const api = new GitHubApi(this._httpSession, this._settings.get_string("github-enterprise-url"));
-      let notifications = await api.fetchNotifications(token);
+      const api = new GitHubApi(this._getHostname());
+      let notifications = await api.fetchNotifications();
 
       notifications = this._filter(notifications);
 
       // Enrich notifications with state info (open/closed/merged) via GraphQL
       try {
-        const stateMap = await api.fetchNotificationStates(token, notifications);
+        const stateMap = await api.fetchNotificationStates(notifications);
         for (const n of notifications) {
           n._stateInfo = stateMap.get(n.id) ?? null;
         }
@@ -125,15 +126,9 @@ export class NotificationManager {
 
   // Marks a single notification as read and refreshes the local buffer
   async markRead(notification, callback) {
-    const token = this._settings?.get_string("github-token");
-    if (!token) {
-      callback();
-      return;
-    }
-
     try {
-      const api = new GitHubApi(this._httpSession, this._settings.get_string("github-enterprise-url"));
-      await api.markNotificationRead(token, notification.id);
+      const api = new GitHubApi(this._getHostname());
+      await api.markNotificationRead(notification.id);
 
       // Remove from local buffer
       this._lastNotifications = this._lastNotifications.filter(
@@ -188,7 +183,6 @@ export class NotificationManager {
   destroy() {
     this._lastNotifications = [];
     this._unreadCount = 0;
-    this._httpSession = null;
     this._settings = null;
     this._ui = null;
   }

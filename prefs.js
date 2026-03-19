@@ -82,31 +82,50 @@ export default class GitHubTrayPreferences extends ExtensionPreferences {
     const authGroup = new Adw.PreferencesGroup({
       title: _("Authentication"),
       description: _(
-        "Create a token at github.com/settings/tokens\nRequired scopes: repo (private) or public_repo (public only)\nFor GitHub Enterprise Server, enter the base URL below.",
+        "This extension uses the gh CLI for secure authentication.\nRun 'gh auth login' in a terminal to set up.\nTokens are stored securely in your system keyring.",
       ),
     });
 
-    // Username (apply button instead of saving per-keystroke)
-    const usernameRow = new Adw.EntryRow({
-      title: _("GitHub Username"),
-      text: settings.get_string("github-username"),
-      show_apply_button: true,
+    // Check gh auth status
+    const authStatus = this._checkGhAuth();
+    const statusRow = new Adw.ActionRow({
+      title: _("gh CLI Status"),
+      subtitle: authStatus.authenticated
+        ? _("Authenticated as %s").format(authStatus.username || "unknown")
+        : _("Not authenticated \u2014 run 'gh auth login'"),
     });
-    usernameRow.connect("apply", () => {
-      settings.set_string("github-username", usernameRow.get_text());
-    });
-    authGroup.add(usernameRow);
 
-    // Token (password field with apply)
-    const tokenRow = new Adw.PasswordEntryRow({
-      title: _("Personal Access Token"),
-      text: settings.get_string("github-token"),
-      show_apply_button: true,
+    const statusIcon = new Gtk.Image({
+      icon_name: authStatus.authenticated
+        ? "emblem-ok-symbolic"
+        : "dialog-warning-symbolic",
+      valign: Gtk.Align.CENTER,
     });
-    tokenRow.connect("apply", () => {
-      settings.set_string("github-token", tokenRow.get_text());
+    statusRow.add_prefix(statusIcon);
+
+    // Refresh status button
+    const refreshAuthBtn = new Gtk.Button({
+      icon_name: "view-refresh-symbolic",
+      valign: Gtk.Align.CENTER,
+      tooltip_text: _("Refresh status"),
+      css_classes: ["flat"],
     });
-    authGroup.add(tokenRow);
+    refreshAuthBtn.connect("clicked", () => {
+      const hostname = settings.get_string("github-enterprise-url")
+        .replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+      const newStatus = this._checkGhAuth(hostname || "");
+      statusRow.set_subtitle(
+        newStatus.authenticated
+          ? _("Authenticated as %s").format(newStatus.username || "unknown")
+          : _("Not authenticated \u2014 run 'gh auth login'"),
+      );
+      statusIcon.set_from_icon_name(
+        newStatus.authenticated ? "emblem-ok-symbolic" : "dialog-warning-symbolic",
+      );
+    });
+    statusRow.add_suffix(refreshAuthBtn);
+
+    authGroup.add(statusRow);
 
     // GitHub Enterprise Server URL (optional)
     const enterpriseRow = new Adw.EntryRow({
@@ -652,6 +671,29 @@ export default class GitHubTrayPreferences extends ExtensionPreferences {
       this._updateMappingsList(group, settings);
     } catch (e) {
       console.log(`Error removing mapping: ${e}`);
+    }
+  }
+
+  _checkGhAuth(hostname = "") {
+    try {
+      const argv = ["gh", "auth", "status"];
+      if (hostname) {
+        argv.push("--hostname", hostname);
+      }
+      const proc = Gio.Subprocess.new(
+        argv,
+        Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE,
+      );
+      const [, stdout, stderr] = proc.communicate_utf8(null, null);
+      const output = (stdout || "") + (stderr || "");
+      const authenticated = proc.get_successful();
+      const userMatch = output.match(/account\s+(\S+)/);
+      return {
+        authenticated,
+        username: userMatch ? userMatch[1] : null,
+      };
+    } catch (e) {
+      return { authenticated: false, username: null };
     }
   }
 
